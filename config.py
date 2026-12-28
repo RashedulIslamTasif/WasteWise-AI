@@ -1,7 +1,7 @@
 """
 config.py
 Central configuration for WasteWise AI MVP.
-Separates verified dataset classes, camera ROI settings, and calibration constants.
+Includes verified 16 PUST classes and editable baseline menu portion costs (BDT).
 """
 import os
 
@@ -13,33 +13,44 @@ os.makedirs(MODELS_DIR, exist_ok=True)
 
 DB_PATH = os.path.join(DATA_DIR, "wastewise.db")
 
-# Model paths: Uses fine-tuned PUST weights if available; gracefully falls back to pretrained yolo11n-seg.pt
 CUSTOM_MODEL_PATH = os.path.join(MODELS_DIR, "pust_yolo11n_seg.pt")
 DEFAULT_FALLBACK_MODEL = "yolo11n-seg.pt"
 
-# 16 classes from PUST Cafeteria Food Image Dataset (Mendeley DOI: 10.17632/fn6yhzjz83.2)
-# Note: When your custom model loads, Ultralytics automatically reads the exact class names embedded in model.names.
 PUST_DEFAULT_CLASSES = [
-    "rice", "ruti", "paratha", "dal", "bhaji", "bhorta",
-    "chicken_curry", "beef_curry", "fish_curry", "egg_curry",
-    "singara", "samucha", "vegetable_roll", "chaa", "matha", "sweet"
+    "chaa", "chola", "chop", "daal", "egg", "fish",
+    "mashed_potato", "matha", "meat", "puri", "rice",
+    "ruti", "salad", "singara", "vegetable", "vegetable_roll"
 ]
 
-# Tray-Return Region of Interest (ROI) as normalized coordinates (x1, y1, x2, y2)
-# Represents the fixed reference plate/tray zone in the center of the camera frame (70% width x 75% height)
 TRAY_ROI_NORM = (0.15, 0.125, 0.85, 0.875)
-
-# Uncertainty threshold: predictions below this confidence trigger Human-in-the-Loop verification
 CONFIDENCE_THRESHOLD = 0.35
 UNCERTAINTY_FLAG_THRESHOLD = 0.55
 
-# Stage 2: Empirical Digital Density Calibration Table (grams per 1% of ROI area at fixed 45cm camera height)
-# IMPORTANT: Marked as UNVALIDATED until calibrated with a physical kitchen scale.
 CALIBRATION_VALIDATED = False
 EMPIRICAL_DENSITY_GRAMS_PER_PCT = {
-    "rice": 4.2,
-    "ruti": 1.8,
-    "singara": 3.5,
-    "vegetable_roll": 3.2,
+    "rice": 4.2, "ruti": 1.8, "puri": 2.1, "singara": 3.5,
+    "chop": 3.0, "vegetable_roll": 3.2, "daal": 3.8, "fish": 4.0,
+    "meat": 4.5, "egg": 3.6, "mashed_potato": 3.9, "salad": 1.5,
     "default": 2.8
+}
+
+# Editable baseline ingredient/serving cost per full portion in BDT (Bangladeshi University Canteen estimate)
+DEFAULT_PORTION_COST_BDT = {
+    "rice": 15.0,
+    "ruti": 10.0,
+    "puri": 10.0,
+    "daal": 10.0,
+    "vegetable": 20.0,
+    "mashed_potato": 15.0,
+    "salad": 8.0,
+    "egg": 25.0,
+    "fish": 55.0,
+    "meat": 75.0,
+    "chola": 20.0,
+    "chop": 12.0,
+    "singara": 10.0,
+    "vegetable_roll": 20.0,
+    "chaa": 10.0,
+    "matha": 20.0,
+    "default": 20.0
 }
