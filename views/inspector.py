@@ -1,6 +1,7 @@
 """
 views/inspector.py
-Page 2: Distraction-free Live Tray Inspector & Smooth AI Response UX.
+Page 2: Distraction-free Live Tray Inspector with Auto-Capture Steady Tray Lock
+(prevents duplicate counts across consecutive frames).
 """
 import os
 import glob
@@ -91,7 +92,12 @@ with st.container(key="page_inspector_root"):
     with c_opt:
         with st.expander("Detection Settings", expanded=False):
             conf_slider = st.slider("Confidence Threshold", 0.15, 0.85, CONFIDENCE_THRESHOLD, 0.05)
-            enable_stage2 = st.checkbox("Show Stage 2 Unvalidated Mass Proxy (g)", value=False)
+            enable_stage2 = st.checkbox("Show Stage 2 Mass Estimate (g)", value=False)
+            auto_capture = st.checkbox(
+                "Auto-Log Steady Tray (2s Lock)",
+                value=True,
+                help="In Live Webcam mode, logs 1 event after a tray stays steady for 2 seconds and waits until the tray is removed.",
+            )
 
     sample_paths = find_quick_try_samples()
     if input_mode == "Upload Tray Image":
@@ -110,6 +116,7 @@ with st.container(key="page_inspector_root"):
 
     with col_cam:
         frame_placeholder = st.empty()
+        stream_status_placeholder = st.empty()
 
         if input_mode == "Upload Tray Image":
             up_img = st.file_uploader("Upload a plate or tray photo (JPG, PNG)", type=["jpg", "jpeg", "png"])
@@ -145,6 +152,11 @@ with st.container(key="page_inspector_root"):
                     if not cap.isOpened():
                         st.error("Webcam 0 is unavailable. Check camera permissions or switch to 'Browser Snapshot'.")
                     else:
+                        steady_start = None
+                        empty_start = None
+                        tray_locked = False
+                        anchor_ratio = None
+
                         try:
                             while run_live:
                                 ret, frame = cap.read()
@@ -154,6 +166,55 @@ with st.container(key="page_inspector_root"):
                                 res = pipeline.process_frame(frame, conf_thresh=conf_slider)
                                 res["source_tag"] = "live_stream"
                                 st.session_state.last_result = res
+
+                                # Auto-capture stability logic (2s steady tray, reset on removal)
+                                if auto_capture:
+                                    ratio = res["visual_waste_ratio_pct"]
+                                    has_food = len(res["detected_classes"]) > 0 and ratio >= 2.0
+                                    now_t = time.time()
+
+                                    if not tray_locked:
+                                        if has_food:
+                                            empty_start = None
+                                            if steady_start is None or anchor_ratio is None or abs(ratio - anchor_ratio) > 6.0:
+                                                steady_start = now_t
+                                                anchor_ratio = ratio
+                                            else:
+                                                elapsed = now_t - steady_start
+                                                if elapsed >= 2.0:
+                                                    eid = log_waste_event(
+                                                        detected_classes=res["detected_classes"],
+                                                        mean_confidence=res["mean_confidence"],
+                                                        visual_waste_ratio_pct=ratio,
+                                                        estimated_mass_g=res["estimated_mass_g"] if res["calibration_validated"] else None,
+                                                        estimation_method="Auto-Capture (2s Steady Tray Lock)",
+                                                        human_verified=False,
+                                                        is_sample_data=False,
+                                                    )
+                                                    tray_locked = True
+                                                    stream_status_placeholder.success(
+                                                        f"Auto-Logged `{eid}` ({', '.join(set(res['detected_classes']))}, {ratio:.1f}%). Remove tray to scan next plate."
+                                                    )
+                                                else:
+                                                    stream_status_placeholder.info(
+                                                        f"Tray detected—hold steady ({elapsed:.1f}/2.0s) to auto-log..."
+                                                    )
+                                        else:
+                                            steady_start = None
+                                            anchor_ratio = None
+                                            stream_status_placeholder.caption("Waiting for tray inside calibration zone...")
+                                    else:
+                                        if not has_food:
+                                            if empty_start is None:
+                                                empty_start = now_t
+                                            elif now_t - empty_start >= 1.0:
+                                                tray_locked = False
+                                                steady_start = None
+                                                anchor_ratio = None
+                                                stream_status_placeholder.info("Zone cleared—ready for next tray.")
+                                        else:
+                                            empty_start = None
+
                                 rgb_vis = cv2.cvtColor(res["annotated_frame"], cv2.COLOR_BGR2RGB)
                                 frame_placeholder.image(
                                     rgb_vis,
@@ -187,10 +248,14 @@ with st.container(key="page_inspector_root"):
                 else '<span class="badge-ok">Confident Detection</span>'
             )
             detected_str = ", ".join(sorted(set(res["detected_classes"]))) if res["detected_classes"] else "None"
-            mass_li = (
-                f"<li><strong>Stage 2 Mass Proxy:</strong> ~{res['estimated_mass_g']:.1f} g <em>(Unvalidated)</em></li>"
-                if enable_stage2 and res["estimated_mass_g"] is not None else ""
-            )
+
+            mass_li = ""
+            if (enable_stage2 or res["calibration_validated"]) and res["estimated_mass_g"] is not None:
+                if res["calibration_validated"]:
+                    mae_txt = f"±{res['calibration_mae_g']:.1f}g MAE" if res.get("calibration_mae_g") is not None else "Calibrated"
+                    mass_li = f"<li><strong>Stage 2 Mass Estimate:</strong> {res['estimated_mass_g']:.1f} g ({mae_txt})</li>"
+                else:
+                    mass_li = f"<li><strong>Stage 2 Mass Proxy:</strong> ~{res['estimated_mass_g']:.1f} g <em>(Unvalidated)</em></li>"
 
             card_html = (
                 f'<div class="result-card">'
@@ -223,14 +288,15 @@ with st.container(key="page_inspector_root"):
                     st.warning("Please wait 3 seconds before logging another tray to avoid duplicate counting.")
                 else:
                     method_label = (
-                        "Stage 1 Polygon Ratio + Stage 2 Unvalidated Density Proxy"
-                        if enable_stage2 else "Stage 1: Visual Polygon Area Ratio"
+                        f"Stage 2 Calibrated Mass (MAE ±{res.get('calibration_mae_g', 0):.1f}g)"
+                        if res["calibration_validated"]
+                        else ("Stage 1 Polygon Ratio + Stage 2 Unvalidated Proxy" if enable_stage2 else "Stage 1: Visual Polygon Area Ratio")
                     )
                     eid = log_waste_event(
                         detected_classes=verified_classes if verified_classes else ["unclassified_leftover"],
                         mean_confidence=res["mean_confidence"],
                         visual_waste_ratio_pct=res["visual_waste_ratio_pct"],
-                        estimated_mass_g=res["estimated_mass_g"] if enable_stage2 else None,
+                        estimated_mass_g=res["estimated_mass_g"] if (enable_stage2 or res["calibration_validated"]) else None,
                         estimation_method=method_label,
                         human_verified=(verified_classes != res["detected_classes"]) or res["needs_human_review"],
                         is_sample_data=False,

@@ -1,17 +1,30 @@
 """
 views/analytics.py
-Page 3: Canteen Profit & Waste Intelligence, Cost Loss Estimates, Trends & CSV Export.
+Page 3: Single Top-Priority Advisory, Editable Menu Costs (BDT),
+Stage 2 Kitchen Scale Calibration Workflow, Trends & CSV Export.
 """
+import numpy as np
+import pandas as pd
 import plotly.express as px
 import streamlit as st
+from sklearn.metrics import mean_absolute_error
 
-from config import DEFAULT_PORTION_COST_BDT
+from config import (
+    PUST_DEFAULT_CLASSES,
+    load_menu_costs,
+    save_menu_costs,
+    load_calibration,
+    save_calibration,
+)
 from database import fetch_events, seed_labeled_sample_data, clear_sample_data
 from analytics_engine import add_cost_estimates, generate_operational_recommendations
 
 with st.container(key="page_analytics_root"):
     st.markdown("### Canteen Waste Analytics & Profit Prevention")
-    st.caption("Track leftover patterns, estimated ingredient cost loss (BDT), and actionable kitchen adjustments.")
+    st.caption("Track leftover patterns, customize menu prices, calibrate weight measurements, and view your top profit action.")
+
+    menu_costs = load_menu_costs()
+    cal_data = load_calibration()
 
     c_tog, c_btn1, c_btn2, c_btn3 = st.columns([2.0, 0.9, 0.9, 1.1])
     with c_tog:
@@ -26,7 +39,7 @@ with st.container(key="page_analytics_root"):
             st.rerun()
 
     df_raw = fetch_events(include_sample=show_sample)
-    df_events = add_cost_estimates(df_raw, DEFAULT_PORTION_COST_BDT)
+    df_events = add_cost_estimates(df_raw, menu_costs)
 
     with c_btn3:
         if not df_events.empty:
@@ -40,10 +53,7 @@ with st.container(key="page_analytics_root"):
             )
 
     if show_sample and not df_events.empty and (df_events["is_sample_data"] == 1).any():
-        st.warning(
-            "Displaying clearly labeled sample data for UI preview. "
-            "Uncheck 'Include Labeled UI Sample Data' for live-only metrics."
-        )
+        st.warning("Displaying clearly labeled sample data for UI preview. Uncheck 'Include Labeled UI Sample Data' for live-only metrics.")
 
     st.markdown("<div style='height:0.5rem;'></div>", unsafe_allow_html=True)
 
@@ -58,7 +68,7 @@ with st.container(key="page_analytics_root"):
     m3.metric(
         "Est. Logged Waste Cost*",
         f"৳{total_est_bdt:.0f}",
-        help="Area-weighted estimate based on configured BDT portion costs.",
+        help="Area-weighted estimate based on your configured BDT portion costs.",
     )
     m4.metric("Top Leftover Category", f"{top_wasted_item}")
 
@@ -72,11 +82,7 @@ with st.container(key="page_analytics_root"):
         with c1:
             cat_df = (
                 df_events.groupby("primary_class", as_index=False)
-                .agg(
-                    trays=("event_id", "count"),
-                    mean_ratio=("visual_waste_ratio_pct", "mean"),
-                    est_bdt=("est_waste_bdt", "sum"),
-                )
+                .agg(trays=("event_id", "count"), est_bdt=("est_waste_bdt", "sum"))
                 .sort_values("est_bdt", ascending=False)
             )
             fig_cat = px.bar(
@@ -110,14 +116,13 @@ with st.container(key="page_analytics_root"):
 
         col_rec, col_tbl = st.columns([1.05, 1.35], gap="large")
         with col_rec:
-            st.markdown("##### Kitchen Profit & Portion Advisories")
-            recs = generate_operational_recommendations(df_events, DEFAULT_PORTION_COST_BDT)
-            for idx, r in enumerate(recs, 1):
-                with st.container(border=True):
-                    st.markdown(f"**Advisory #{idx}**")
-                    st.markdown(f"- **Observed:** {r['fact']}")
-                    st.markdown(f"- **Estimate:** {r['estimate']}")
-                    st.markdown(f"- **Action for Profit:** {r['suggestion']}")
+            st.markdown("##### Top Priority Action for Profit")
+            best_rec = generate_operational_recommendations(df_events, menu_costs)[0]
+            with st.container(border=True):
+                st.markdown(f"**{best_rec['title']}**")
+                st.markdown(f"- **Observed Fact:** {best_rec['fact']}")
+                st.markdown(f"- **Cost Estimate:** {best_rec['estimate']}")
+                st.markdown(f"- **Best Action:** {best_rec['suggestion']}")
 
         with col_tbl:
             st.markdown("##### Recent Finalized Waste Events (SQLite)")
@@ -128,7 +133,85 @@ with st.container(key="page_analytics_root"):
             st.dataframe(df_events[display_cols].head(12), use_container_width=True, hide_index=True)
 
     st.markdown("---")
-    with st.expander("Canteen Profit Recovery Simulator (Unvalidated Business Estimate)", expanded=True):
+
+    # --- LEVEL 1 UPGRADE: EDITABLE CANTEEN MENU COSTS (BDT) ---
+    with st.expander("Customize Canteen Dish Costs (BDT per Full Portion)", expanded=False):
+        st.caption("Edit ingredient/serving costs to match your local canteen menu. Charts and advisories update immediately.")
+        cost_rows = [{"Food Class": k, "Cost (BDT)": float(menu_costs.get(k, 20.0))} for k in PUST_DEFAULT_CLASSES]
+        edited_df = st.data_editor(
+            pd.DataFrame(cost_rows),
+            hide_index=True,
+            use_container_width=True,
+            column_config={
+                "Food Class": st.column_config.TextColumn(disabled=True),
+                "Cost (BDT)": st.column_config.NumberColumn(min_value=1.0, max_value=1000.0, step=1.0),
+            },
+        )
+        if st.button("Save Custom Menu Costs", type="primary"):
+            new_costs = menu_costs.copy()
+            for _, row in edited_df.iterrows():
+                new_costs[row["Food Class"]] = float(row["Cost (BDT)"])
+            save_menu_costs(new_costs)
+            st.success("Menu costs saved! Refreshing analytics...")
+            st.rerun()
+
+    # --- LEVEL 2 UPGRADE: STAGE 2 KITCHEN SCALE CALIBRATION WORKFLOW ---
+    status_tag = (
+        f"VALIDATED (n={cal_data['n_samples']}, MAE ±{cal_data['mae_g']:.1f}g)"
+        if cal_data["validated"] and cal_data["mae_g"] is not None
+        else "UNVALIDATED (Needs ≥3 Kitchen Scale Measurements)"
+    )
+    with st.expander(f"Stage 2 Kitchen Scale Calibration — Status: {status_tag}", expanded=False):
+        st.caption(
+            "Weigh 3–10 real leftover plates on a digital kitchen scale at a fixed camera height. "
+            "Record the food class, visual ratio (%) shown by the Inspector, and true measured weight (g) below."
+        )
+        cs1, cs2, cs3, cs4 = st.columns([1.2, 1.0, 1.0, 0.9])
+        with cs1:
+            cal_cls = st.selectbox("Food Class", PUST_DEFAULT_CLASSES)
+        with cs2:
+            cal_ratio = st.number_input("Visual Waste Ratio (%)", min_value=1.0, max_value=100.0, value=25.0, step=1.0)
+        with cs3:
+            cal_grams = st.number_input("Measured Scale Weight (g)", min_value=1.0, max_value=2000.0, value=95.0, step=5.0)
+        with cs4:
+            st.markdown("<div style='height:1.7rem;'></div>", unsafe_allow_html=True)
+            if st.button("Add Calibration Pair", use_container_width=True):
+                samples = cal_data.get("samples", [])
+                samples.append({"food_class": cal_cls, "visual_ratio_pct": float(cal_ratio), "measured_g": float(cal_grams)})
+
+                # Recompute empirical digital densities (grams per 1% visual area) and MAE
+                df_cal = pd.DataFrame(samples)
+                densities = cal_data["densities"].copy()
+                global_density = float(df_cal["measured_g"].sum() / max(1e-6, df_cal["visual_ratio_pct"].sum()))
+                densities["default"] = round(global_density, 3)
+
+                for cls_name, grp in df_cal.groupby("food_class"):
+                    densities[cls_name] = round(float(grp["measured_g"].sum() / max(1e-6, grp["visual_ratio_pct"].sum())), 3)
+
+                preds = [row["visual_ratio_pct"] * densities.get(row["food_class"], global_density) for _, row in df_cal.iterrows()]
+                mae_val = float(mean_absolute_error(df_cal["measured_g"], preds))
+
+                cal_data["samples"] = samples
+                cal_data["densities"] = densities
+                cal_data["n_samples"] = len(samples)
+                cal_data["mae_g"] = round(mae_val, 2)
+                cal_data["validated"] = len(samples) >= 3
+                save_calibration(cal_data)
+                st.success(f"Calibration updated! ({len(samples)} samples, MAE = ±{mae_val:.1f}g)")
+                st.rerun()
+
+        if cal_data.get("samples"):
+            st.dataframe(pd.DataFrame(cal_data["samples"]), use_container_width=True, hide_index=True)
+            if st.button("Reset Calibration Data"):
+                cal_data["samples"] = []
+                cal_data["n_samples"] = 0
+                cal_data["mae_g"] = None
+                cal_data["validated"] = False
+                save_calibration(cal_data)
+                st.rerun()
+
+    # --- MONTHLY PROFIT RECOVERY SIMULATOR ---
+    with st.expander("Canteen Profit Recovery Simulator (Business Estimate)", expanded=False):
         st.caption("Adjust your canteen's daily volume to estimate potential monthly savings from portion & batch adjustments.")
         p1, p2, p3, p4 = st.columns(4)
         with p1:
@@ -148,6 +231,7 @@ with st.container(key="page_analytics_root"):
         )
 
     st.caption(
-        "**Methodological Limitation:** *Est. Logged Waste Cost* and *Profit Recovery* are unvalidated area-weighted "
-        "estimates derived from configured menu prices and visual polygon ratios, not physical scale weights."
+        "**Methodological Limitation:** *Est. Logged Waste Cost* and *Profit Recovery* are area-weighted "
+        "estimates derived from configured menu prices and visual ratios. Stage 2 gram output is reported as validated "
+        "only after ≥3 physical scale calibration pairs are recorded."
     )

@@ -1,7 +1,7 @@
 """
 analytics_engine.py
-Converts recorded SQLite waste events into operational & financial insights.
-Separates Observed Facts, Area-Weighted Estimates, and Actionable Suggestions.
+Selects the single highest-impact operational & financial advisory
+from recorded SQLite waste events. Strictly separates facts from estimates.
 """
 import pandas as pd
 from config import DEFAULT_PORTION_COST_BDT
@@ -13,27 +13,26 @@ def add_cost_estimates(df: pd.DataFrame, portion_cost_bdt: dict = None) -> pd.Da
         return df.copy()
     costs = portion_cost_bdt or DEFAULT_PORTION_COST_BDT
     out = df.copy()
-    # Area-weighted proxy: assumes 40% tray coverage roughly reflects a full wasted serving reference.
-    # Capped at 100% of the item's serving cost; explicitly labeled as an unweighed estimate.
     out["portion_cost_bdt"] = out["primary_class"].map(lambda c: costs.get(c, costs["default"]))
     out["est_waste_bdt"] = (out["visual_waste_ratio_pct"] / 40.0).clip(upper=1.0) * out["portion_cost_bdt"]
     return out
 
 
 def generate_operational_recommendations(df: pd.DataFrame, portion_cost_bdt: dict = None) -> list:
+    """Returns a single-item list containing the #1 highest-impact priority advisory."""
     if df.empty:
         return [{
+            "title": "Awaiting Tray Observations",
             "fact": "No live waste events recorded yet.",
             "estimate": "N/A (0 trays analyzed)",
-            "suggestion": "Log at least 3 trays in Live Tray Inspector to unlock profit and portion advisories.",
+            "suggestion": "Log at least 3 trays in Live Tray Inspector to generate your top profit-saving advisory.",
         }]
 
     df_cost = add_cost_estimates(df, portion_cost_bdt)
-    recommendations = []
     total_trays = len(df_cost)
-    avg_ratio = df_cost["visual_waste_ratio_pct"].mean()
+    total_bdt_all = df_cost["est_waste_bdt"].sum()
 
-    # Rule 1: Highest financial loss item
+    # Find the single highest-cost wasted food item
     cat_stats = (
         df_cost.groupby("primary_class")
         .agg(
@@ -44,50 +43,36 @@ def generate_operational_recommendations(df: pd.DataFrame, portion_cost_bdt: dic
         .reset_index()
         .sort_values(by=["total_bdt", "tray_count"], ascending=False)
     )
+    top = cat_stats.iloc[0]
+    top_item = top["primary_class"]
+    share_pct = (top["tray_count"] / total_trays) * 100.0
+    cost_share_pct = (top["total_bdt"] / max(1e-6, total_bdt_all)) * 100.0
 
-    if not cat_stats.empty:
-        top = cat_stats.iloc[0]
-        share = (top["tray_count"] / total_trays) * 100.0
-        recommendations.append({
-            "fact": f"'{top['primary_class']}' was the primary leftover in {int(top['tray_count'])}/{total_trays} trays ({share:.1f}%).",
-            "estimate": f"Mean coverage: {top['mean_waste_pct']:.1f}% | Est. wasted ingredient value: ~৳{top['total_bdt']:.0f} across logged trays.",
-            "suggestion": (
-                f"Test a 15% smaller default serving for '{top['primary_class']}' (with free half-refill on request) "
-                f"to cut avoidable ingredient cost without lowering customer satisfaction."
-            ),
-        })
+    # Find which meal session has the most leftovers for this specific item
+    item_df = df_cost[df_cost["primary_class"] == top_item]
+    peak_session = item_df["meal_session"].mode().iloc[0] if not item_df.empty else "Peak Hours"
 
-    # Rule 2: Peak waste meal session
-    sess_stats = (
-        df_cost.groupby("meal_session")
-        .agg(
-            trays=("event_id", "count"),
-            mean_pct=("visual_waste_ratio_pct", "mean"),
-            bdt_sum=("est_waste_bdt", "sum"),
+    if top["mean_waste_pct"] >= 35.0:
+        action = (
+            f"'{top_item}' shows very high leftover coverage ({top['mean_waste_pct']:.1f}%). "
+            f"Audit cooking quality/temperature during {peak_session} AND cut default serving size by 15–20% "
+            f"(offer free half-refills on request)."
         )
-        .reset_index()
-        .sort_values(by="mean_pct", ascending=False)
-    )
+    else:
+        action = (
+            f"Switch to a 10–15% smaller default scoop/portion for '{top_item}' during {peak_session} "
+            f"(with optional free refill) and trim final batch prep 30 mins before closing."
+        )
 
-    if not sess_stats.empty:
-        peak = sess_stats.iloc[0]
-        recommendations.append({
-            "fact": f"Peak leftover intensity occurred in '{peak['meal_session']}' ({int(peak['trays'])} trays).",
-            "estimate": f"Session waste ratio: {peak['mean_pct']:.1f}% (vs. overall {avg_ratio:.1f}%) | Est. loss: ~৳{peak['bdt_sum']:.0f}.",
-            "suggestion": f"Reduce final batch cooking volume 30 minutes before the end of '{peak['meal_session']}'.",
-        })
-
-    # Rule 3: Quality / taste check for persistently high leftovers
-    high_ratio_cats = cat_stats[cat_stats["mean_waste_pct"] >= 35.0]
-    if not high_ratio_cats.empty:
-        item_name = high_ratio_cats.iloc[0]["primary_class"]
-        recommendations.append({
-            "fact": f"'{item_name}' averaged ≥35% tray leftover coverage when left behind.",
-            "estimate": f"Mean leftover area for '{item_name}' is {high_ratio_cats.iloc[0]['mean_waste_pct']:.1f}%.",
-            "suggestion": (
-                f"Audit recipe consistency, temperature, and seasoning for '{item_name}'—"
-                f"high plate leftovers often signal quality dissatisfaction."
-            ),
-        })
-
-    return recommendations
+    return [{
+        "title": f"Top Priority: Target '{top_item}' Waste in {peak_session}",
+        "fact": (
+            f"'{top_item}' was the primary leftover in {int(top['tray_count'])} of {total_trays} trays "
+            f"({share_pct:.1f}%), peaking during {peak_session}."
+        ),
+        "estimate": (
+            f"Mean leftover area: {top['mean_waste_pct']:.1f}% | Est. ingredient loss: "
+            f"~৳{top['total_bdt']:.0f} ({cost_share_pct:.0f}% of total logged waste cost)."
+        ),
+        "suggestion": action,
+    }]

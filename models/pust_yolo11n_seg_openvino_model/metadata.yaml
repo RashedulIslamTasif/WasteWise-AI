@@ -1,0 +1,39 @@
+description: Ultralytics YOLO11n-seg model trained on /content/pust_dataset/yolo_seg/data.yaml
+author: Ultralytics
+date: '2026-12-29T03:46:44.385835+06:00'
+version: 8.4.190
+license: AGPL-3.0 License (https://ultralytics.com/license)
+docs: https://docs.ultralytics.com
+stride: 32
+task: segment
+head: Segment
+batch: 1
+imgsz:
+- 640
+- 640
+names:
+  0: chaa
+  1: chola
+  2: chop
+  3: daal
+  4: egg
+  5: fish
+  6: mashed_potato
+  7: matha
+  8: meat
+  9: puri
+  10: rice
+  11: ruti
+  12: salad
+  13: singara
+  14: vegetable
+  15: vegetable_roll
+args:
+  data: null
+  batch: 1
+  fraction: 1.0
+  quantize: 16
+  nms: null
+  dynamic: false
+channels: 3
+end2end: false
